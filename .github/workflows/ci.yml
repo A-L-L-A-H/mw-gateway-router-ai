@@ -1,0 +1,36 @@
+name: ci
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # The compose file is the whole deployment, so a broken one is the only
+      # failure mode worth catching here.
+      - name: Validate the compose file
+        run: docker compose config --quiet
+
+      # The compose file needs MAGPIE_WEB_KEY; give it one so the check
+      # validates the real file rather than the "required" error.
+      - name: Validate the compose file with its variables set
+        run: docker compose config --quiet
+        env:
+          MAGPIE_WEB_KEY: ci-0123456789abcdef
+
+      - name: Check the shell scripts
+        run: shellcheck scripts/*.sh
+
+      - name: Check the scripts parse
+        run: |
+          for script in scripts/*.sh; do
+            bash -n "$script"
+          done

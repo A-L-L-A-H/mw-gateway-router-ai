@@ -1,0 +1,10 @@
+# Local environment
+.env
+.env.*
+!.env.example
+
+# Certificates for MAGPIE_TLS_CERT / MAGPIE_TLS_KEY
+certs/
+
+# A bind-mounted config, if one is used instead of the named volume
+config/
