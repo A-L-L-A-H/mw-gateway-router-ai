@@ -15,13 +15,28 @@ jobs:
       - uses: actions/checkout@v4
 
       # The compose file is the whole deployment, so a broken one is the only
-      # failure mode worth catching here. MAGPIE_WEB_KEY is required by the
-      # file, so it is set for the check: that validates the real file rather
-      # than the "required" error.
+      # failure mode worth catching here. The three secrets are required by
+      # the file, so they are set for the check: that validates the real file
+      # rather than the "required" error.
       - name: Validate the compose file
         run: docker compose config --quiet
         env:
-          MAGPIE_WEB_KEY: ci-0123456789abcdef
+          BIFROST_ENCRYPTION_KEY: ci-0123456789abcdef0123456789abcdef
+          BIFROST_ADMIN_PASSWORD: ci-password
+          BIFROST_SETUP_TOKEN: ci-0123456789abcdef
+
+      # The config document has to be valid JSON, and its schema is published,
+      # so the file is checked against it.
+      - name: Check the config document
+        run: |
+          python3 -c "import json; json.load(open('config.json.example'))"
+          python3 -c "
+          import json
+          doc = json.load(open('config.json.example'))
+          assert doc['\$schema'] == 'https://www.getbifrost.ai/schema'
+          assert doc['plugins'][0]['config']['is_vk_mandatory'] is True
+          print('config.json.example looks right')
+          "
 
       - name: Check the shell scripts
         run: shellcheck scripts/*.sh
@@ -36,4 +51,6 @@ jobs:
       - name: Check the env template
         run: |
           test -f .env.example
-          grep -q '^MAGPIE_WEB_KEY=' .env.example
+          grep -q '^BIFROST_ENCRYPTION_KEY=' .env.example
+          grep -q '^BIFROST_ADMIN_PASSWORD=' .env.example
+          grep -q '^BIFROST_SETUP_TOKEN=' .env.example

@@ -3,8 +3,10 @@
 .env.*
 !.env.example
 
-# Certificates for MAGPIE_TLS_CERT / MAGPIE_TLS_KEY
-certs/
+# The configuration document, when it is mounted into the container. It holds
+# no secrets of its own — every credential is an env.NAME reference — but it
+# is per-deployment, so it stays out of the repository.
+config.json
 
-# A bind-mounted config, if one is used instead of the named volume
-config/
+# A bind-mounted data directory, if one is used instead of the named volume
+data/

@@ -1,0 +1,94 @@
+{
+  "$schema": "https://www.getbifrost.ai/schema",
+
+  "client": {
+    "enforce_auth_on_inference": true
+  },
+
+  "plugins": [
+    {
+      "name": "governance",
+      "enabled": true,
+      "config": {
+        "is_vk_mandatory": true
+      }
+    }
+  ],
+
+  "governance": {
+    "auth_config": {
+      "admin_username": "env.BIFROST_ADMIN_USERNAME",
+      "admin_password": "env.BIFROST_ADMIN_PASSWORD",
+      "is_enabled": true
+    },
+
+    "virtual_keys": [
+      {
+        "id": "vk-default",
+        "name": "default",
+        "value": "env.BIFROST_VK_DEFAULT",
+        "is_active": true,
+        "provider_configs": [
+          {
+            "provider": "openai",
+            "allowed_models": ["*"],
+            "weight": 1,
+            "key_ids": ["*"]
+          }
+        ]
+      }
+    ]
+  },
+
+  "providers": {
+    "openai": {
+      "keys": [
+        {
+          "id": "key-openai-1",
+          "name": "openai-1",
+          "value": "env.OPENAI_API_KEY",
+          "weight": 1,
+          "models": ["*"]
+        }
+      ]
+    },
+    "anthropic": {
+      "keys": [
+        {
+          "id": "key-anthropic-1",
+          "name": "anthropic-1",
+          "value": "env.ANTHROPIC_API_KEY",
+          "weight": 1,
+          "models": ["*"]
+        }
+      ]
+    },
+    "gemini": {
+      "keys": [
+        {
+          "id": "key-gemini-1",
+          "name": "gemini-1",
+          "value": "env.GEMINI_API_KEY",
+          "weight": 1,
+          "models": ["*"]
+        }
+      ]
+    }
+  },
+
+  "config_store": {
+    "enabled": true,
+    "type": "sqlite",
+    "config": {
+      "path": "/app/data/config.db"
+    }
+  },
+
+  "logs_store": {
+    "enabled": true,
+    "type": "sqlite",
+    "config": {
+      "path": "/app/data/logs.db"
+    }
+  }
+}

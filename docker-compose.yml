@@ -1,89 +1,93 @@
-# mw-gateway-router-ai — Magpie as an AI gateway / router.
+# mw-gateway-router-ai — Bifrost as an AI gateway and router.
 #
-# One container: the Magpie gateway (port 3425) plus its browser management UI
-# (port 3430). The UI also answers the gateway's /v1 routes, so a reverse
-# proxy only needs 3430.
+# One container: the Bifrost gateway on port 8080. The dashboard, the
+# OpenAI-compatible API, the governance API and the health endpoint all live
+# on that one port.
 #
 # Coolify: build pack "Docker Compose", compose file "docker-compose.yml".
-# The image is pulled from GHCR, so no build happens in the deployment.
+# The image is pulled from Docker Hub, so no build happens in the deployment.
 
 services:
-  magpie:
-    image: ${MAGPIE_IMAGE:-ghcr.io/yetone/magpie:latest}
+  bifrost:
+    image: ${BIFROST_IMAGE:-maximhq/bifrost:v2.9.1}
     restart: unless-stopped
 
-    # Both ports sit on the host's loopback by default: the browser UI and the
-    # gateway carry a key in plain HTTP, so only the host itself reaches them.
-    # Reach them over SSH instead:
-    #   ssh -L 3430:127.0.0.1:3430 you@server
-    # To serve other machines, change 3425 to "3425:3425" (or bind the LAN or
-    # VPN address, e.g. "192.168.1.20:3425:3425") and set MAGPIE_PUBLIC_URL to
-    # the same address.
+    # The port stays on the host's loopback by default: the dashboard and the
+    # admin API are behind a password, and the virtual keys are the only
+    # thing that keeps inference traffic apart. Reach it over SSH rather
+    # than publishing it:
+    #   ssh -L 8080:127.0.0.1:8080 you@server
+    # For other machines, change the binding to "8080:8080" or to the host's
+    # LAN or VPN address ("192.168.1.20:8080:8080").
     ports:
-      - "${MAGPIE_GATEWAY_BIND:-127.0.0.1}:${MAGPIE_GATEWAY_PORT:-3425}:3425"
-      - "${MAGPIE_UI_BIND:-127.0.0.1}:${MAGPIE_UI_PORT:-3430}:3430"
+      - "${BIFROST_BIND:-127.0.0.1}:${BIFROST_PORT:-8080}:8080"
 
     environment:
-      # The browser UI's key. Without it every start makes a new one and the
-      # browser needs the new link. At least 16 characters of letters, digits,
-      # "-", ".", "_" or "~"; scripts/generate-web-key.sh makes one.
-      MAGPIE_WEB_KEY: ${MAGPIE_WEB_KEY:?MAGPIE_WEB_KEY is required - run scripts/generate-web-key.sh}
+      # The address the HTTP listener binds to. It has to be 0.0.0.0 inside
+      # the container, or the published port reaches nothing.
+      APP_HOST: 0.0.0.0
+      APP_PORT: "8080"
 
-      # The address other machines reach the gateway at, or a reverse proxy's
-      # base URL. Inside the container Magpie only sees Docker's own 172.17.x
-      # address, so without this the address it prints is not usable.
-      MAGPIE_PUBLIC_URL: ${MAGPIE_PUBLIC_URL:-}
+      # Where config.json, config.db and logs.db live.
+      APP_DIR: /app/data
 
-      # The browser UI's own address, when a reverse proxy serves it at a
-      # different URL than the gateway: https://magpie.example.com/console
-      MAGPIE_WEB_URL: ${MAGPIE_WEB_URL:-}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      LOG_STYLE: ${LOG_STYLE:-json}
 
-      # Only these addresses may reach the gateway and the UI, as IPs and CIDR
-      # ranges: 203.0.113.7,10.0.0.0/8,2001:db8::/32. Anything else gets 403
-      # before its key is read. Unset lets every address in, each with a key.
-      MAGPIE_ALLOW_IPS: ${MAGPIE_ALLOW_IPS:-}
+      # The key that protects the persisted configuration. It has to stay the
+      # same across restarts, upgrades, backups and restores: changing it
+      # makes the stored credentials unreadable.
+      BIFROST_ENCRYPTION_KEY: ${BIFROST_ENCRYPTION_KEY:?BIFROST_ENCRYPTION_KEY is required - run scripts/generate-secrets.sh}
 
-      # Shown as the browser tab's title, to tell several deployments apart.
-      MAGPIE_NAME: ${MAGPIE_NAME:-mw-gateway-router-ai}
+      # The dashboard's admin account. A fresh instance has no password, so
+      # anyone who reaches the port can open the dashboard and the admin API.
+      BIFROST_ADMIN_USERNAME: ${BIFROST_ADMIN_USERNAME:-admin}
+      BIFROST_ADMIN_PASSWORD: ${BIFROST_ADMIN_PASSWORD:?BIFROST_ADMIN_PASSWORD is required - run scripts/generate-secrets.sh}
 
-      # How long a stop waits for the requests in flight, streams included:
-      # seconds (300) or a duration (5m). Give Docker as long: stop_grace_period.
-      MAGPIE_DRAIN: ${MAGPIE_DRAIN:-}
+      # The bootstrap secret for creating the first admin account. It is
+      # never stored and never logged, and it stops mattering once the
+      # account exists.
+      BIFROST_SETUP_TOKEN: ${BIFROST_SETUP_TOKEN:?BIFROST_SETUP_TOKEN is required - run scripts/generate-secrets.sh}
 
-      # Optional: serve the gateway and the UI over HTTPS directly. Both files
-      # must be given, mounted into the container, and MAGPIE_PUBLIC_URL must
-      # use https://. They are read again when they change, so a renewal needs
-      # no restart.
-      MAGPIE_TLS_CERT: ${MAGPIE_TLS_CERT:-}
-      MAGPIE_TLS_KEY: ${MAGPIE_TLS_KEY:-}
+      # The provider keys the config.json refers to. A key that is not set
+      # here is simply not configured; the gateway starts either way.
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
 
-      # Optional: hold Claude Code at the version it is at, instead of letting
-      # Magpie keep it at Anthropic's newest release.
-      DISABLE_AUTOUPDATER: ${DISABLE_AUTOUPDATER:-}
+      # The virtual key the config.json refers to. This is the credential a
+      # client sends: "x-bf-vk: $BIFROST_VK_DEFAULT".
+      BIFROST_VK_DEFAULT: ${BIFROST_VK_DEFAULT:-}
+
+      # Bifrost reads the CPU quota and sets GOMAXPROCS itself. GOMEMLIMIT is
+      # the Go runtime's soft memory target: set it to about 90% of the
+      # container's memory limit, which leaves room for the non-heap memory.
+      GOMEMLIMIT: ${GOMEMLIMIT:-}
 
     volumes:
-      # Everything Magpie writes lives here: providers, keys, sign-ins, routing
-      # groups, plugins and usage. A named volume keeps it across restarts and
-      # image updates.
-      - magpie-config:/config
+      # Everything Bifrost writes lives here: config.json, the SQLite config
+      # store and the SQLite log store. A named volume keeps it across
+      # restarts and image updates.
+      - bifrost-data:/app/data
 
-      # Optional: certificates for MAGPIE_TLS_CERT / MAGPIE_TLS_KEY.
-      # - ./certs:/certs:ro
+      # The configuration document. It seeds the database on first boot and
+      # is never overwritten. Copy config.json.example to config.json and
+      # edit it: the provider keys and the virtual key are env.NAME
+      # references, so the file itself holds no secret.
+      - ./config.json:/app/data/config.json:ro
 
-    command: ["web", "--addr", "0.0.0.0:3430", "--no-open"]
+    # File descriptor limits for high-concurrency workloads.
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
 
-    # The image ships its own HEALTHCHECK (magpie healthcheck), so this is
-    # only a faster, log-friendly version of the same probe.
     healthcheck:
-      test: ["CMD", "/magpie", "healthcheck"]
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "-O", "/dev/null", "http://localhost:8080/health"]
       interval: 30s
-      timeout: 5s
+      timeout: 10s
       retries: 3
-      start_period: 15s
-
-    # The image's default is 7 seconds; Magpie's own drain default is 20.
-    # Give the stop enough time for the requests in flight to finish.
-    stop_grace_period: ${MAGPIE_STOP_GRACE_PERIOD:-30s}
+      start_period: 30s
 
     logging:
       driver: json-file
@@ -92,5 +96,5 @@ services:
         max-file: "3"
 
 volumes:
-  magpie-config:
-    name: ${MAGPIE_VOLUME_NAME:-mw-gateway-router-ai-config}
+  bifrost-data:
+    name: ${BIFROST_VOLUME_NAME:-mw-gateway-router-ai-data}

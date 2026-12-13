@@ -1,189 +1,227 @@
 # mw-gateway-router-ai
 
-**Repository:** [`A-L-L-A-H/mw-gateway-router-ai`](https://github.com/A-L-L-A-H/mw-gateway-router-ai) · **Upstream:** [yetone/magpie](https://github.com/yetone/magpie) (MIT)
+**Repository:** [`A-L-L-A-H/mw-gateway-router-ai`](https://github.com/A-L-L-A-H/mw-gateway-router-ai) · **Upstream:** [maximhq/bifrost](https://github.com/maximhq/bifrost) (Apache-2.0)
 
 ## What it is
 
-A deployment of [Magpie](https://github.com/yetone/magpie) as an AI gateway and
-router: one container that pools subscription accounts, API keys and local
-models behind a single endpoint, and picks the model for each request.
+A deployment of [Bifrost](https://github.com/maximhq/bifrost) as an AI gateway
+and router: one OpenAI-compatible endpoint in front of every provider, with
+weighted load balancing, fallbacks, budgets and virtual keys.
 
-Magpie is upstream software; this repository holds the Docker Compose
+Bifrost is upstream software; this repository holds the Docker Compose
 deployment, its configuration and the notes an operator needs. Nothing here
-forks or patches Magpie — the image is pulled from GHCR as it is.
+forks or patches Bifrost — the image is pulled from Docker Hub as it is.
 
 What the gateway gives an agent:
 
-- **One endpoint, four protocols.** OpenAI Chat, OpenAI Responses, Anthropic
-  Messages and Gemini are all served, with streaming, tool calls and
-  reasoning translated between them.
-- **Routing that picks for you.** A routing group holds several models or
-  providers behind one name, and a strategy decides which one answers:
-  `smart` (the quota that renews soonest), `order` (the list, in turn),
-  `rotate` (the next one each turn), `usage` (the least-used), `pace` (the
-  weekly quota left per hour elapsed).
-- **Failover.** When a quota runs out, the next account, provider or model
-  takes over.
-- **Accounting.** Tokens, cost, quotas, sessions and context usage are tracked.
-- **Privacy masking.** Keys, tokens, e-mail addresses and financial details
-  are replaced locally with stable placeholders before a request leaves the
-  machine, and restored in the answer. If masking cannot run, the request is
-  withheld rather than sent unprotected.
+- **One endpoint, every provider.** OpenAI, Anthropic, Google, Azure, Bedrock,
+  Vertex and the rest, with 10,000+ models behind one API. Under 200µs of
+  overhead at 5k RPS.
+- **Routing that picks for you.** Weighted load balancing across providers,
+  automatic fallbacks when one fails, and CEL-based routing rules that decide
+  on the request's own attributes.
+- **Governance.** Virtual keys carry their own budgets, rate limits, model
+  allowlists and key restrictions.
+- **MCP.** Bifrost is an MCP gateway too, so tools can be served and billed
+  through the same place.
 
 ## Quick start
 
 ```bash
 cp .env.example .env
-./scripts/generate-web-key.sh --write   # sets MAGPIE_WEB_KEY
-./scripts/start.sh                      # docker compose up -d, prints the URL
+./scripts/generate-secrets.sh   # fills the encryption key, password, setup token
+./scripts/start.sh              # docker compose up -d, prints the URL
 ```
+
+Paste your provider keys into `.env` first — `OPENAI_API_KEY`,
+`ANTHROPIC_API_KEY`, `GEMINI_API_KEY` — otherwise the gateway has no provider
+to route to.
+
+Then open the dashboard:
+
+```
+http://127.0.0.1:8080
+```
+
+Sign in with the admin account from `.env`: `BIFROST_ADMIN_USERNAME` and
+`BIFROST_ADMIN_PASSWORD`.
 
 Or without the scripts:
 
 ```bash
 cp .env.example .env
-sed -i "s|^MAGPIE_WEB_KEY=.*|MAGPIE_WEB_KEY=$(openssl rand -hex 16)|" .env
+sed -i "s|^BIFROST_ENCRYPTION_KEY=.*|BIFROST_ENCRYPTION_KEY=$(openssl rand -hex 32)|" .env
+sed -i "s|^BIFROST_ADMIN_PASSWORD=.*|BIFROST_ADMIN_PASSWORD=$(openssl rand -base64 24)|" .env
+sed -i "s|^BIFROST_SETUP_TOKEN=.*|BIFROST_SETUP_TOKEN=$(openssl rand -hex 32)|" .env
 docker compose up -d
 ```
 
-Then open the URL the log prints:
-
-```
-http://127.0.0.1:3430/?k=<the-key>
-```
-
-The key in the URL is traded for a cookie and taken out of the address bar. A
-page opened without it is turned away (401).
-
-```bash
-docker logs magpie
-```
-
-## Ports
-
-| Port | What | Default binding |
-| --- | --- | --- |
-| `3425` | the gateway agents call | `127.0.0.1` |
-| `3430` | the browser UI, which also answers the gateway's `/v1` routes | `127.0.0.1` |
-
-Both are on the host's loopback by default: the key travels in plain HTTP, so
-only the host itself should reach them.
-
-On a server, reach the UI over SSH rather than publishing it:
-
-```bash
-ssh -L 3430:127.0.0.1:3430 you@server
-```
-
-For other machines to reach the gateway, change the binding in `.env`:
-
-```dotenv
-MAGPIE_GATEWAY_BIND=192.168.1.20   # the host's LAN or VPN address
-MAGPIE_PUBLIC_URL=http://192.168.1.20:3425
-```
-
-Over the internet, prefer a VPN such as Tailscale or WireGuard to opening
-`3425`. A reverse proxy in front of the container is the network too: its
-clients need a gateway key like any other machine's.
-
 ## Client base URLs
-
-On each other computer, point the agent at the gateway with a gateway key as
-its API key:
 
 | Client | Base URL |
 | --- | --- |
-| OpenAI | `http://<host>:3425/v1` |
-| Anthropic | `http://<host>:3425` |
-| Gemini | `http://<host>:3425` |
+| OpenAI | `http://<host>:8080/v1` |
+| OpenAI (prefixed) | `http://<host>:8080/openai/v1` |
+| Anthropic | `http://<host>:8080/anthropic/v1` |
+| Gemini | `http://<host>:8080/genai/v1beta` |
 
-Model ids are `provider/model`, or a routing group's name. `GET /v1/models`
-lists them.
-
-## Gateway keys
-
-Every request from outside the container — the host's own included — must
-carry an enabled gateway key, and one without gets 401. Make a key for each
-client, in the browser UI under **Gateway → Gateway keys** or from a
-terminal:
+The prefixed paths accept each provider's native request format and convert
+it, so a client written against Anthropic's or Gemini's API keeps its shape:
 
 ```bash
-docker exec magpie magpie gateway-key add "Laptop"
+curl -X POST http://127.0.0.1:8080/anthropic/v1/messages \
+  -H "x-api-key: $VIRTUAL_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"anthropic/claude-sonnet-4-5","max_tokens":1024,
+       "messages":[{"role":"user","content":"Hello"}]}'
 ```
 
-A key can carry its own daily, weekly or every-N-hours limit, and its own list
-of models. The key named `magpie` is what an agent inside the container uses.
+## Model ids
 
-## Adding providers
+Bifrost does not guess the provider. A model is named `provider/model`:
 
-In the browser UI, **Providers → Add provider**: pick a preset and enter a
-key, or sign in to a subscription. A subscription's sign-in opens the
-vendor's page in your browser and sends it back to `localhost` — that is your
-own computer, not the container, so the page does not load. Copy the address
-out of the address bar and paste it into the sign-in's **Callback URL** field.
+```
+openai/gpt-4o-mini
+anthropic/claude-sonnet-4-5
+gemini/gemini-2.5-pro
+```
 
-From a terminal:
+A bare model name (`gpt-4o-mini`) is resolved through the Model Catalog when
+the provider is unambiguous, and refused when it is not — the request comes
+back with `could not auto resolve a provider for the request, please specify
+a provider explicitly`.
+
+`GET /v1/models` lists what the gateway can serve.
+
+## Virtual keys
+
+A virtual key is how a client identifies itself. It carries the budgets, the
+rate limits, the allowed models and the provider keys it may use.
+
+Send it in any of these headers:
+
+| Header | Style |
+| --- | --- |
+| `x-bf-vk` | Bifrost's own |
+| `Authorization: Bearer` | OpenAI |
+| `x-api-key` | Anthropic |
+| `x-goog-api-key` | Google Gemini |
+| `api-key` | Azure OpenAI |
 
 ```bash
-docker exec -it magpie magpie provider add deepseek sk-…
-docker exec -it magpie magpie accounts add codex
+curl -X POST http://127.0.0.1:8080/v1/chat/completions \
+  -H "x-bf-vk: sk-bf-..." \
+  -H "Content-Type: application/json" \
+  -d '{"model":"openai/gpt-4o-mini","messages":[{"role":"user","content":"Hello"}]}'
 ```
 
-The container has no agents to wire, so Magpie in it is a gateway: the agents
-that use it run elsewhere. It does have what the Library's MCP servers need to
-start (`npx`, `node`, `npm`, `uvx`, `uv`, `python`), though not a browser, so
-Chrome DevTools' and Playwright's servers report no Chrome here.
+Without a key the request is refused with 401, once the governance plugin is
+enabled with `is_vk_mandatory` (see `config.json.example`). A virtual key
+without provider configurations blocks every provider — it is deny-by-default,
+so the provider configs are what let it through.
+
+Keys are created in the dashboard under **Virtual Keys**, or from the API:
+
+```bash
+curl -X POST http://127.0.0.1:8080/api/governance/virtual-keys \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Laptop","provider_configs":[
+        {"provider":"openai","allowed_models":["*"],"weight":1,"key_ids":["*"]}]}'
+```
 
 ## Configuration
 
-Every setting lives in `.env`. The ones that matter:
+Two ways to configure Bifrost, and they combine:
+
+**The dashboard** — the config store is SQLite in `/app/data/config.db`, so
+everything set in the UI survives a restart.
+
+**`config.json`** — a declarative document that seeds the database on first
+boot. `config.json.example` is a working starting point: the admin account,
+a virtual key, and the OpenAI, Anthropic and Gemini providers. `start.sh`
+copies it to `config.json`, and the compose file mounts it:
+
+```yaml
+- ./config.json:/app/data/config.json:ro
+```
+
+The file is never overwritten by the entrypoint. A change to an entity in the
+file overwrites the database copy of that entity; an unchanged entity keeps
+the database version, so a change made in the dashboard survives.
+
+Secrets stay out of the file: every credential is an `env.NAME` reference,
+and the value lives in `.env`. That is what keeps the file safe to commit.
+
+Set `config_store.enabled` to `false` to make the file the only source: the
+configuration API then answers 503 and a change needs a restart.
+
+## Settings
+
+Every setting lives in `.env`:
 
 | Variable | What it does |
 | --- | --- |
-| `MAGPIE_WEB_KEY` | **Required.** The browser UI's key, kept across restarts (16+ characters) |
-| `MAGPIE_PUBLIC_URL` | The address other machines reach the gateway at, or a reverse proxy's base URL |
-| `MAGPIE_WEB_URL` | The UI's own address, when a reverse proxy serves it at another URL |
-| `MAGPIE_ALLOW_IPS` | The only addresses allowed to reach the gateway and the UI, as IPs and CIDR ranges |
-| `MAGPIE_NAME` | The browser tab's title, to tell several deployments apart |
-| `MAGPIE_DRAIN` | How long a stop waits for the requests in flight, streams included |
-| `MAGPIE_TLS_CERT`, `MAGPIE_TLS_KEY` | A PEM certificate and its key, for HTTPS directly |
-| `DISABLE_AUTOUPDATER` | Hold Claude Code at its version instead of letting Magpie keep it current |
-| `MAGPIE_IMAGE` | The image to run — pin a release tag or a digest for a reproducible deploy |
+| `BIFROST_ENCRYPTION_KEY` | **Required.** Protects the persisted configuration. Changing it makes stored credentials unreadable |
+| `BIFROST_ADMIN_PASSWORD` | **Required.** The dashboard's admin password |
+| `BIFROST_SETUP_TOKEN` | **Required.** The bootstrap secret for the first admin account. Never stored, never logged, and it stops mattering once the account exists |
+| `BIFROST_ADMIN_USERNAME` | The dashboard's admin name |
+| `BIFROST_BIND`, `BIFROST_PORT` | The host interface and port the gateway is published on |
+| `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` | The provider keys the config refers to |
+| `BIFROST_IMAGE` | The image to run — pin a version for a reproducible deploy |
+| `GOMEMLIMIT` | The Go runtime's soft memory target, about 90% of the container's memory limit |
+| `LOG_LEVEL`, `LOG_STYLE` | The process log level and format |
+| `BIFROST_VOLUME_NAME` | The name of the data volume |
 
-`MAGPIE_ALLOW_IPS` on a public host is worth setting: a request from an
-address that is not on the list gets 403 before its key is looked at, so a
-leaked key is no use from elsewhere. Magpie judges the address of the
-connection itself, never an `X-Forwarded-For` header.
+## The first admin account
+
+A fresh Bifrost has no password, and the dashboard and the admin API are
+open to anyone who reaches the port.
+
+`config.json.example` sets `governance.auth_config.is_enabled` to `true`, so
+the admin account is there from the first start and there is no window in
+which the instance is unprotected. The account is created once, from the
+dashboard's **Workspace → Config → Security**, with the setup token pasted
+into the **Setup token** field.
+
+To create it over the API instead:
+
+```bash
+curl -X POST http://127.0.0.1:8080/api/session/setup \
+  -H "Content-Type: application/json" \
+  -H "X-Bifrost-Setup-Token: $BIFROST_SETUP_TOKEN" \
+  -d '{"username":"admin","password":"<the admin password>"}'
+```
+
+The setup token is checked only when the first admin account is created. It
+is never stored and never logged, and it stops mattering once the account
+exists. The password is what the dashboard asks for afterwards.
 
 ## Storage
 
-Everything Magpie writes is under `/config`, in the `magpie-config` volume:
+Everything Bifrost writes is under `/app/data`, in the `bifrost-data` volume:
 
 | Path | Holds |
 | --- | --- |
-| `/config/magpie` | Magpie's own files: settings, providers, gateway keys, routing groups, and Bun, which plugins run on |
-| `/config/home` | Sign-ins kept where their agent keeps them (`~/.codex`, `~/.claude…`) |
-| `/config/cache` | The model catalog, and the Claude Code build Magpie downloaded |
-| `/config/data`, `/config/state` | The rest of what Magpie keeps |
+| `/app/data/config.json` | The configuration document, when one is mounted |
+| `/app/data/config.db` | The SQLite config store: providers, keys, virtual keys, teams, customers |
+| `/app/data/logs.db` | The SQLite log store: request logs, usage, latency |
 
-A restart, or a new container on the same volume, keeps your providers, keys,
-sign-ins and plugins. Rename `MAGPIE_VOLUME_NAME` to run two deployments side
-by side, each with its own.
+A restart, or a new container on the same volume, keeps everything. Rename
+`BIFROST_VOLUME_NAME` to run two deployments side by side.
 
-## TLS
+SQLite belongs to one Bifrost process. For several instances, or for a
+deployment on ephemeral compute, use PostgreSQL 16 or later for both stores:
 
-For HTTPS without a reverse proxy, mount a certificate and its key into the
-container and point Magpie at them:
-
-```dotenv
-MAGPIE_TLS_CERT=/certs/fullchain.pem
-MAGPIE_TLS_KEY=/certs/privkey.pem
-MAGPIE_PUBLIC_URL=https://gateway.example.com
+```json
+{
+  "config_store": {"enabled": true, "type": "postgres", "config": {"host": "db", "port": 5432, "database": "bifrost", "user": "bifrost", "password": "env.PG_PASSWORD", "ssl_mode": "require"}},
+  "logs_store": {"enabled": true, "type": "postgres", "config": {"host": "db", "port": 5432, "database": "bifrost", "user": "bifrost", "password": "env.PG_PASSWORD", "ssl_mode": "require"}}
+}
 ```
 
-Both files are needed, or Magpie does not start. They are read again when
-they change, so a certbot renewal is served without a restart. Uncomment the
-`./certs:/certs:ro` mount in `docker-compose.yml` first.
+The database must be UTF8, and the role needs to own the database or the
+schema. With both stores on PostgreSQL, the `/app/data` volume is no longer
+needed for the databases.
 
 ## Updates
 
@@ -192,38 +230,49 @@ docker compose pull
 docker compose up -d
 ```
 
-Magpie releases several times a day. `latest` tracks the newest release,
-`stable` the one from the weekly channel, `daily` the newest release whose CI
-run passed. Pin a release tag in `MAGPIE_IMAGE` for a deploy that does not
-change under you.
+Bifrost releases regularly. Pin a version in `BIFROST_IMAGE` for a deploy
+that does not change under you.
 
 ## Deployment platforms
 
 **Coolify** — build pack "Docker Compose", compose file `docker-compose.yml`.
-Set `MAGPIE_WEB_KEY` in the environment panel. The image is pulled from GHCR,
-so nothing is built.
+Set the three secrets in the environment panel. The image is pulled from
+Docker Hub, so nothing is built.
 
 **Dockge / Portainer** — import `docker-compose.yml` and set the same
-variable.
+variables.
 
 **Plain Docker** — the compose file is the whole deployment; `docker compose
 up -d` is enough.
 
 ## Notes
 
-- The image runs as `nonroot` (uid 65532). A bind-mounted `./config` needs
-  `sudo chown -R 65532:65532 ./config`; the named volume needs nothing.
-- Anyone holding the browser link can change Magpie and read every key it
-  stores. Keep `3430` on loopback, on a VPN, or behind TLS.
-- A request from the host itself arrives from Docker's bridge gateway
-  (`172.17.0.1`), and rootless Docker and Docker Desktop show every client as
-  one address of their own. Add those to `MAGPIE_ALLOW_IPS` when it is set.
-- Magpie's drain default is 20 seconds and Docker's stop grace period is 10,
-  so a stop cuts streams in flight. `MAGPIE_DRAIN` and
-  `MAGPIE_STOP_GRACE_PERIOD` are raised in this deployment.
+- The image runs as `appuser` (uid 1000). A bind-mounted `./data` needs to be
+  writable by that uid; the named volume needs nothing.
+- The entrypoint repairs the ownership of `/app/data` when it can, and starts
+  without complaint when it cannot.
+- A provider whose key is empty is still configured, and the log says so:
+  `no valid keys found for provider openai`. The gateway starts and the
+  dashboard works; only that provider's models are missing. Set the key in
+  `.env` and restart.
+- A virtual key with no provider configurations blocks every provider — it is
+  deny-by-default. A request with such a key is refused with
+  `no keys found that support model: ...`, not with a 401, so a 401 means the
+  key itself is wrong.
+- A reverse proxy in front must forward streaming responses without buffering
+  them, allow long-lived requests, and preserve the host and forwarded
+  protocol headers.
+- Over the internet, prefer a VPN to opening the port. A reverse proxy in
+  front of it is the network too: its clients need a virtual key like any
+  other client's.
+- The health endpoint is `GET /health` on the same port. It is always
+  whitelisted, so it answers without a key.
+- Bifrost ships its own `HEALTHCHECK`, so `docker ps` shows the container's
+  health and Compose can wait on it with `depends_on: condition:
+  service_healthy`.
 
 ## License
 
 MIT. See [LICENSE](LICENSE).
 
-Magpie itself is MIT, © its authors — [yetone/magpie](https://github.com/yetone/magpie).
+Bifrost itself is Apache-2.0, © Maxim — [maximhq/bifrost](https://github.com/maximhq/bifrost).
